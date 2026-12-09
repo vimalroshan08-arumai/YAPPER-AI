@@ -4,7 +4,12 @@ from unittest.mock import Mock, patch
 
 from langchain_core.documents import Document
 
-from main import _missing_configuration, answer_question, cloudflare_error_message
+from main import (
+    WORKERS_AI_MODEL,
+    _missing_configuration,
+    answer_question,
+    cloudflare_error_message,
+)
 
 
 class FakeRetriever:
@@ -41,7 +46,7 @@ class SearchAgentTests(unittest.TestCase):
         self.assertEqual(
             post.call_args.args[0],
             "https://api.cloudflare.com/client/v4/accounts/account/ai/run/"
-            "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+            + WORKERS_AI_MODEL,
         )
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer workers-token")
         self.assertIn(

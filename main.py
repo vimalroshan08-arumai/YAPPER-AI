@@ -8,7 +8,7 @@ from langchain_cloudflare import CloudflareAISearchRetriever
 from langchain_core.documents import Document
 
 
-WORKERS_AI_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+WORKERS_AI_MODEL = "@cf/zai-org/glm-4.7-flash"
 
 
 class Retriever(Protocol):
@@ -136,7 +136,14 @@ def main() -> None:
         return
 
     try:
-        retriever = CloudflareAISearchRetriever()
+        retriever = CloudflareAISearchRetriever(
+            k=5,
+            rewrite_query=True,
+            rewrite_model=WORKERS_AI_MODEL,
+            reranking=True,
+            rerank_model="@cf/baai/bge-reranker-base",
+            return_on_failure=True,
+        )
     except ValueError:
         print(
             "Could not initialize Cloudflare Search. Check the local account "
