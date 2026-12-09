@@ -1,13 +1,17 @@
 import os
+import json
+import re
 from collections.abc import Callable
 from typing import Protocol
 
 import httpx
 import requests
+import wikipedia
 from dotenv import load_dotenv
 from langchain_cloudflare import CloudflareAISearchRetriever
-from langchain_community.utilities import WikipediaAPIWrapper
 from langchain_core.documents import Document
+
+wikipedia.wikipedia.API_URL = "https://en.wikipedia.org/w/api.php"
 
 
 WORKERS_AI_MODEL = "@cf/zai-org/glm-4.7-flash"
@@ -25,6 +29,31 @@ def _source_label(document: Document) -> str | None:
     return None
 
 
+def wikipedia_search(query: str, limit: int = 3) -> list[Document]:
+    """Return short Wikipedia search results as LangChain documents."""
+    documents: list[Document] = []
+    search_query = re.sub(
+        r"^(?:what is|who is|tell me about|explain|define)\s+",
+        "",
+        query.strip(),
+        flags=re.IGNORECASE,
+    ).rstrip("?.! ")
+    for title in wikipedia.search(search_query or query, results=limit):
+        try:
+            page = wikipedia.page(title, auto_suggest=False, redirect=True)
+        except (wikipedia.exceptions.PageError, wikipedia.exceptions.DisambiguationError):
+            continue
+        summary = page.content[:4000].strip()
+        if summary:
+            documents.append(
+                Document(
+                    page_content=summary,
+                    metadata={"title": page.title, "source": page.url},
+                )
+            )
+    return documents
+
+
 def answer_question(
     question: str,
     retriever: Retriever,
@@ -32,7 +61,19 @@ def answer_question(
 ) -> tuple[str, list[str]]:
     documents = retriever.invoke(question)
     if not documents and fallback_search is not None:
-        documents = fallback_search(question)
+        try:
+            documents = fallback_search(question)
+        except (
+            requests.exceptions.RequestException,
+            json.JSONDecodeError,
+            wikipedia.exceptions.WikipediaException,
+        ):
+            return (
+                "Cloudflare Search has no matching documents, and the web "
+                "fallback could not be reached. Check your internet connection "
+                "or upload documents to your Cloudflare index.",
+                [],
+            )
     passages: list[str] = []
     sources: list[str] = []
 
@@ -44,7 +85,9 @@ def answer_question(
         source_number = len(sources) + 1
         label = _source_label(document) or "source metadata unavailable"
         sources.append(f"[{source_number}] {label}")
-        passages.append(f"[{source_number}] {passage}")
+        title = document.metadata.get("title")
+        heading = f"{title}: " if isinstance(title, str) and title.strip() else ""
+        passages.append(f"[{source_number}] {heading}{passage}")
 
     if not passages:
         return "Cloudflare Search returned no useful passages for that question.", []
@@ -82,9 +125,17 @@ def answer_question(
         timeout=60,
     )
     response.raise_for_status()
-    payload = response.json()
+    try:
+        payload = response.json()
+    except requests.exceptions.JSONDecodeError as error:
+        raise ValueError("Cloudflare Workers AI returned invalid JSON.") from error
     result = payload.get("result") if isinstance(payload, dict) else None
     answer = result.get("response") if isinstance(result, dict) else None
+    if not answer and isinstance(result, dict):
+        choices = result.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            message = choices[0].get("message") or {}
+            answer = message.get("content") or choices[0].get("text")
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError("Cloudflare Workers AI returned no answer.")
     return answer.strip(), sources
@@ -159,8 +210,6 @@ def main() -> None:
         )
         return
 
-    wikipedia = WikipediaAPIWrapper(top_k_results=3, doc_content_chars_max=4000)
-
     print("Ask a question. Enter 'exit' or 'quit' to leave.")
     while True:
         try:
@@ -176,13 +225,16 @@ def main() -> None:
             continue
 
         try:
-            answer, sources = answer_question(question, retriever, wikipedia.load)
+            answer, sources = answer_question(question, retriever, wikipedia_search)
         except requests.HTTPError as error:
             status_code = error.response.status_code if error.response else None
             print(cloudflare_error_message(status_code))
             continue
         except (requests.ConnectionError, requests.Timeout, httpx.RequestError):
             print("A network request failed. Check your internet connection and retry.")
+            continue
+        except (json.JSONDecodeError, requests.exceptions.JSONDecodeError):
+            print("A search service returned an invalid response. Check your connection and retry.")
             continue
         except ValueError as error:
             print(error)
