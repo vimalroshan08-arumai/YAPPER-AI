@@ -1,10 +1,12 @@
 import os
+from collections.abc import Callable
 from typing import Protocol
 
 import httpx
 import requests
 from dotenv import load_dotenv
 from langchain_cloudflare import CloudflareAISearchRetriever
+from langchain_community.utilities import WikipediaAPIWrapper
 from langchain_core.documents import Document
 
 
@@ -23,8 +25,14 @@ def _source_label(document: Document) -> str | None:
     return None
 
 
-def answer_question(question: str, retriever: Retriever) -> tuple[str, list[str]]:
+def answer_question(
+    question: str,
+    retriever: Retriever,
+    fallback_search: Callable[[str], list[Document]] | None = None,
+) -> tuple[str, list[str]]:
     documents = retriever.invoke(question)
+    if not documents and fallback_search is not None:
+        documents = fallback_search(question)
     passages: list[str] = []
     sources: list[str] = []
 
@@ -151,6 +159,8 @@ def main() -> None:
         )
         return
 
+    wikipedia = WikipediaAPIWrapper(top_k_results=3, doc_content_chars_max=4000)
+
     print("Ask a question. Enter 'exit' or 'quit' to leave.")
     while True:
         try:
@@ -166,7 +176,7 @@ def main() -> None:
             continue
 
         try:
-            answer, sources = answer_question(question, retriever)
+            answer, sources = answer_question(question, retriever, wikipedia.load)
         except requests.HTTPError as error:
             status_code = error.response.status_code if error.response else None
             print(cloudflare_error_message(status_code))
