@@ -1,6 +1,7 @@
 import os
 import json
 import re
+from pathlib import Path
 from collections.abc import Callable
 from typing import Protocol
 
@@ -15,6 +16,7 @@ wikipedia.wikipedia.API_URL = "https://en.wikipedia.org/w/api.php"
 
 
 WORKERS_AI_MODEL = "@cf/zai-org/glm-4.7-flash"
+KNOWLEDGE_DIR = Path(__file__).parent / "knowledge"
 
 
 class Retriever(Protocol):
@@ -54,12 +56,72 @@ def wikipedia_search(query: str, limit: int = 3) -> list[Document]:
     return documents
 
 
+def local_knowledge_search(query: str, limit: int = 4) -> list[Document]:
+    """Find relevant sourced Q&A entries in the project's knowledge files."""
+    stop_words = {
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+        "how", "i", "in", "is", "it", "me", "of", "on", "or", "the",
+        "this", "to", "was", "what", "when", "where", "which", "who", "why",
+        "with", "you", "your",
+    }
+    terms = {
+        term.lower()
+        for term in re.findall(r"[\w]+", query)
+        if len(term) > 1 and term.lower() not in stop_words
+    }
+    if not terms or not KNOWLEDGE_DIR.is_dir():
+        return []
+
+    matches: list[tuple[float, Document]] = []
+    for path in sorted(KNOWLEDGE_DIR.glob("*.md")):
+        if path.name.lower() == "readme.md":
+            continue
+        content = path.read_text(encoding="utf-8")
+        for entry in re.split(r"(?=^## Q: )", content, flags=re.MULTILINE):
+            heading = re.match(r"^## Q: (.+)$", entry, flags=re.MULTILINE)
+            if not heading:
+                continue
+            entry_terms = {
+                term.lower() for term in re.findall(r"[\w]+", entry)
+            }
+            overlap = terms & entry_terms
+            if not overlap:
+                continue
+            score = len(overlap) / len(terms)
+            question_terms = {
+                term.lower() for term in re.findall(r"[\w]+", heading.group(1))
+            }
+            score += 0.25 * len(terms & question_terms) / len(terms)
+            source = re.search(r"\*\*Source:\*\*.*?\((https?://[^)]+)\)", entry)
+            matches.append(
+                (
+                    score,
+                    Document(
+                        page_content=entry.strip(),
+                        metadata={
+                            "title": heading.group(1).strip(),
+                            "filename": path.name,
+                            "source": source.group(1) if source else f"{path.name}#{heading.group(1).strip()}",
+                        },
+                    ),
+                )
+            )
+
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return [document for score, document in matches[:limit] if score >= 0.25]
+
+
 def answer_question(
     question: str,
     retriever: Retriever,
     fallback_search: Callable[[str], list[Document]] | None = None,
 ) -> tuple[str, list[str]]:
-    documents = retriever.invoke(question)
+    documents = local_knowledge_search(question)
+    try:
+        documents.extend(retriever.invoke(question))
+    except (requests.exceptions.RequestException, httpx.RequestError):
+        if not documents:
+            raise
     if not documents and fallback_search is not None:
         try:
             documents = fallback_search(question)
