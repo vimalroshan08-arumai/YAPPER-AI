@@ -58,6 +58,11 @@ def cloudflare_error_message(status_code: int | None) -> str:
             "exact instance name, and namespace; the default namespace is "
             "'default'."
         )
+    if status_code is not None:
+        return (
+            f"Cloudflare Search failed (HTTP {status_code}). "
+            "Check the Cloudflare account, instance, token, and try again."
+        )
     return "Cloudflare Search failed. Check your connection and account settings."
 
 

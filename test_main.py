@@ -49,6 +49,7 @@ class SearchAgentTests(unittest.TestCase):
         self.assertIn("authentication", cloudflare_error_message(401))
         self.assertIn("permissions", cloudflare_error_message(403))
         self.assertIn("instance name", cloudflare_error_message(404))
+        self.assertIn("HTTP 429", cloudflare_error_message(429))
 
 
 if __name__ == "__main__":
